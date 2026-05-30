@@ -87,8 +87,9 @@ def fit_surrogate(train_df, feature_names, teacher):
     ranked = np.array(feature_names)[np.argsort(teacher.feature_importances_)]
     print(f"Top forest drivers: {[str(f) for f in ranked[-3:][::-1]]}")
 
-    # Regression target for the surrogate.
-    target = sample["target"].values
+    # FIX 1: Distillation target
+    # The surrogate must learn to mimic the TEACHER's predictions, not ground truth.
+    target = teacher.predict(sample[feature_names].values)
 
     param_grid = {
         "n_estimators": [300, 600],
@@ -102,12 +103,23 @@ def fit_surrogate(train_df, feature_names, teacher):
         random_state=RANDOM_STATE,
         n_jobs=1,
     )
-    search = GridSearchCV(base, param_grid, scoring="r2", cv=5, n_jobs=-1)
+    search = GridSearchCV(base, param_grid, scoring="r2", cv=5, n_jobs=1)
     search.fit(X, target)
 
     print(f"Best CV score (R^2): {search.best_score_:.4f}")
     print(f"Best params       : {search.best_params_}")
-    return search.best_estimator_, scaler
+
+    # FIX 2: Maximize Fidelity
+    # The tuning was done on 50% data for speed. We must refit the best model
+    # (and a new scaler) on the FULL training set to map the decision boundaries completely.
+    full_scaler = StandardScaler().fit(train_df[feature_names])
+    full_X = full_scaler.transform(train_df[feature_names])
+    full_target = teacher.predict(train_df[feature_names].values)
+
+    final_surrogate = search.best_estimator_
+    final_surrogate.fit(full_X, full_target)
+
+    return final_surrogate, full_scaler
 
 
 def evaluate(teacher, surrogate, scaler, X_test, y_test, feature_names):
